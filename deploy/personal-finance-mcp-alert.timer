@@ -1,0 +1,11 @@
+# Runs the daily link check at 13:00 UTC (8 a.m. Toronto in winter, 9 a.m. in summer).
+[Unit]
+Description=Daily personal-finance-mcp link check
+
+[Timer]
+OnCalendar=*-*-* 13:00:00 UTC
+RandomizedDelaySec=10m
+Persistent=true
+
+[Install]
+WantedBy=timers.target

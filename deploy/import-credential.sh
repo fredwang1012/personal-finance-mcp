@@ -9,7 +9,7 @@
 set -euo pipefail
 
 CREDSTORE=/etc/credstore.encrypted/personal-finance-mcp
-ALLOWED="plaid_client_id plaid_secret_production plaid_items_production github_client_secret token_signing_key"
+ALLOWED="plaid_client_id plaid_secret_production plaid_items_production github_client_secret token_signing_key alert_gmail_address alert_gmail_app_password"
 
 name="${1:-}"
 mode="${2:-}"
