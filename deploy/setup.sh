@@ -85,6 +85,9 @@ install -d -m 0700 /etc/credstore.encrypted/personal-finance-mcp
 echo "== unit and admin wrapper"
 install -m 0644 deploy/personal-finance-mcp.service /etc/systemd/system/personal-finance-mcp.service
 install -m 0755 deploy/pfmcp /usr/local/bin/pfmcp
+# daily link check; the timer is enabled by hand once the alert email is stored (docs/REMOTE.md, step 9)
+install -m 0644 deploy/personal-finance-mcp-alert.service /etc/systemd/system/personal-finance-mcp-alert.service
+install -m 0644 deploy/personal-finance-mcp-alert.timer /etc/systemd/system/personal-finance-mcp-alert.timer
 systemctl daemon-reload
 
 echo "Done. Next: store the credentials (docs/REMOTE.md, step 6), then: sudo systemctl enable --now personal-finance-mcp"

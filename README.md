@@ -138,6 +138,10 @@ Item, uses no Trial slot, and stores nothing new, since the access token stays t
 runs, with the same checks. Do **not** fix this with a plain `link`: that creates a second Item, uses another Trial
 slot in Production, and if the old Item recovers later its accounts are counted twice.
 
+Re-logins cannot be avoided: Plaid's connections to Canadian institutions are credential-based, so Wealthsimple can
+ask for a fresh sign-in at any time. On the server, a daily check emails you when that happens or when data goes stale
+([docs/REMOTE.md](docs/REMOTE.md), step 9).
+
 **Wealthsimple caveat.** Plaid's coverage of Canadian investment accounts can be incomplete: some accounts, holdings
 or activity may be missing or late. `health` shows the last successful update. That gap is why the CSV fallback
 exists.

@@ -298,6 +298,41 @@ ones with `sudo pfmcp revoke-client <fingerprint>`. Approved and revoked clients
 (`list-clients` shows how many are used), and only revoking makes room. Pending ones expire after 30 minutes, and
 at most 20 wait at once, the oldest giving way.
 
+## 9. Daily link check (email alert)
+
+Plaid links to Canadian institutions are credential-based, so Wealthsimple can ask for a fresh sign-in at any time
+(`ITEM_LOGIN_REQUIRED`), and nothing on Plaid's side warns you first. A timer on the VM checks every linked item once a
+day at 13:00 UTC and emails you from your own Gmail to the same address when:
+
+- an item needs you (a re-login or another `ITEM_` error): at once, with the `link --update` command to run on the
+  laptop;
+- another error (an outage, a timeout) is still there on the next day's run;
+- the data is over 72 hours old with no error, which means Plaid's background refresh is quietly failing.
+
+An unchanged problem is emailed again every 3 days, and you get one "working again" email after it clears. Emails hold
+the short item id, institution, error code, data age and the fix command only, never balances, holdings or tokens.
+
+1. Turn on 2-Step Verification for the Google account, then create an app password (Google Account, Security, App
+   passwords). It is a 16-letter code that can read and send your mail (not change your account), so it is stored only as an
+   encrypted credential on the VM; revoke it there at any time.
+2. Store the address and app password, then send a test:
+
+   ```bash
+   sudo pfmcp set-alert-email
+   sudo pfmcp check-links --test
+   ```
+
+3. Start the timer and see what it would send today:
+
+   ```bash
+   sudo systemctl enable --now personal-finance-mcp-alert.timer
+   sudo pfmcp check-links --dry-run
+   systemctl list-timers personal-finance-mcp-alert.timer
+   ```
+
+`journalctl -u personal-finance-mcp-alert` shows each run. Fixing a re-login happens on the laptop, which keeps its copy
+of the access token; update mode leaves the token unchanged, so the VM needs nothing afterwards.
+
 ## Operating it
 
 - **Audit log:** `/var/lib/personal-finance-mcp/audit.log`, JSON lines. It records:

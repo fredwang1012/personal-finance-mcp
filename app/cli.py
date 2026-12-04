@@ -1,6 +1,6 @@
 """Command line: python -m app.cli set-plaid-keys | status | link [--update ITEM_SHORT_ID] | unlink | import-csv
 | serve-http | set-remote-secrets | bundle-key | export-bundle | import-bundle
-| list-clients | approve-client | revoke-client."""
+| list-clients | approve-client | revoke-client | set-alert-email | check-links [--dry-run | --test]."""
 import argparse
 import getpass
 import json
@@ -28,6 +28,27 @@ def set_plaid_keys() -> int:
     # enough to spot a failed paste without showing the secret: Plaid client ids are 24 characters, secrets 30
     print(f"Check: client_id ends in ...{client_id[-4:]} ({len(client_id)} characters); "
           f"secret has {len(secret)} characters.")
+    return 0
+
+
+def set_alert_email() -> int:
+    from app import alert
+
+    print("The daily link check emails you from your own Gmail, to the same address. It needs a Google app password "
+          "(Google Account > Security > 2-Step Verification > App passwords), not your normal password.")
+    address = input("Gmail address: ").strip()
+    password = getpass.getpass("App password (input hidden): ").replace(" ", "").strip()
+    if "@" not in address or not password:
+        print("An address and an app password are both required; nothing stored.", file=sys.stderr)
+        return 1
+    try:
+        secrets._set(alert.ADDRESS_KEY, address)
+        secrets._set(alert.PASSWORD_KEY, password)
+    except secrets.MissingSecret as exc:
+        print(str(exc), file=sys.stderr)
+        return 1
+    print(f"Stored the alert address and app password ({settings.secrets_backend} backend); app password has "
+          f"{len(password)} characters. Send a test with `check-links --test`.")
     return 0
 
 
@@ -418,7 +439,18 @@ def main(argv: list[str] | None = None) -> int:
     revoke_parser = sub.add_parser("revoke-client", help="revoke an OAuth client and delete its tokens")
     revoke_parser.add_argument("fingerprint", nargs="?", help="8-character fingerprint from list-clients")
     revoke_parser.add_argument("--all", action="store_true", help="revoke every client and delete every token")
+    sub.add_parser("set-alert-email", help="store the Gmail address and app password for the daily link check")
+    check_parser = sub.add_parser("check-links", help="email the owner if a linked item needs attention (daily timer)")
+    check_mode = check_parser.add_mutually_exclusive_group()
+    check_mode.add_argument("--dry-run", action="store_true", help="print what would be sent; send and save nothing")
+    check_mode.add_argument("--test", action="store_true", help="send one test email")
     args = parser.parse_args(argv)
+    if args.command == "check-links":
+        from app import alert
+
+        return alert.check_links(dry_run=args.dry_run, test=args.test)
+    if args.command == "set-alert-email":
+        return set_alert_email()
     if args.command == "list-clients":
         return list_clients()
     if args.command == "approve-client":
