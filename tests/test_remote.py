@@ -13,7 +13,8 @@ import pytest
 from starlette.testclient import TestClient
 
 from app import secrets, server
-from app.auth import CLAUDE_CALLBACKS, CONSENT_COOKIE, GITHUB_CALLBACK_PATH, ClientAdmin, fingerprint, s256
+from app.auth import (CLAUDE_CALLBACKS, CONSENT_COOKIE, GITHUB_CALLBACK_PATH, REUSE_GRACE, ClientAdmin, fingerprint,
+                      s256)
 from app.config import ROOT, settings
 from app.remote import Guard, Limits, RateLimiter, RemoteConfig, build_app
 from tests.test_tools import FORBIDDEN, ITEM_OK, TOKEN_OK, FakePlaid, HostileData, HostilePlaid
@@ -249,7 +250,7 @@ def test_expired_access_token_rejected(remote):
 
 
 def test_refresh_rotates_and_reuse_revokes_the_family(remote):
-    client, provider, _ = remote
+    client, provider, clock = remote
     client_id, first = full_login(client, provider)
     refresh = lambda token: client.post("/token", data={"grant_type": "refresh_token", "refresh_token": token,
                                                          "client_id": client_id, "resource": RESOURCE})
@@ -258,7 +259,8 @@ def test_refresh_rotates_and_reuse_revokes_the_family(remote):
     second = r.json()
     assert second["refresh_token"] != first["refresh_token"] and second["access_token"] != first["access_token"]
     assert rpc(client, second["access_token"], "tools/list").status_code == 200
-    # the used refresh token comes back: rejected, and everything issued from that login is revoked
+    # the used refresh token comes back after the grace window: rejected, and everything from that login is revoked
+    clock.now += REUSE_GRACE + 1
     r = refresh(first["refresh_token"])
     assert r.status_code == 400 and r.json()["error"] == "invalid_grant"
     assert refresh(second["refresh_token"]).json()["error"] == "invalid_grant"
@@ -725,19 +727,59 @@ def test_wrong_pkce_verifier_burns_the_code(remote):
     assert exchange(client, client_id, code, verifier).json()["error"] == "invalid_grant"
 
 
-def test_losing_a_refresh_race_revokes_the_family(remote):
-    import asyncio
+def test_losing_a_refresh_race_within_the_grace_window_keeps_the_login(remote):
+    client, provider, clock = remote
+    client_id, tokens = full_login(client, provider)
+    info = asyncio.run(provider.get_client(client_id))
+    rt = asyncio.run(provider.load_refresh_token(info, tokens["refresh_token"]))
+    winner = asyncio.run(provider.exchange_refresh_token(info, rt, rt.scopes))
+    clock.now += REUSE_GRACE  # the boundary is still inside the window
+    loser = asyncio.run(provider.exchange_refresh_token(info, rt, rt.scopes))  # same token, a moment later
+    assert loser.refresh_token != winner.refresh_token and loser.access_token != winner.access_token
+    for access in (winner.access_token, loser.access_token):
+        assert rpc(client, access, "tools/list").status_code == 200
 
+
+def test_losing_a_refresh_race_after_the_grace_window_revokes_the_family(remote):
     from mcp.server.auth.provider import TokenError
 
-    client, provider, _ = remote
+    client, provider, clock = remote
     client_id, tokens = full_login(client, provider)
     info = asyncio.run(provider.get_client(client_id))
     rt = asyncio.run(provider.load_refresh_token(info, tokens["refresh_token"]))
     second = asyncio.run(provider.exchange_refresh_token(info, rt, rt.scopes))  # the winner
-    with pytest.raises(TokenError):
-        asyncio.run(provider.exchange_refresh_token(info, rt, rt.scopes))  # the loser, same token
+    clock.now += REUSE_GRACE + 1
+    with pytest.raises(TokenError) as err:
+        asyncio.run(provider.exchange_refresh_token(info, rt, rt.scopes))  # the loser, same token, too late
+    assert err.value.error == "invalid_grant"
     assert rpc(client, second.access_token, "tools/list").status_code == 401
+
+
+def test_refresh_reuse_grace_window_over_http(remote, tmp_path):
+    client, provider, clock = remote
+    client_id, first = full_login(client, provider)
+    refresh = lambda token: client.post("/token", data={"grant_type": "refresh_token", "refresh_token": token,
+                                                         "client_id": client_id, "resource": RESOURCE})
+    a = refresh(first["refresh_token"])
+    clock.now += 5
+    b = refresh(first["refresh_token"])  # Claude's second, concurrent refresh with the same token
+    assert a.status_code == b.status_code == 200
+    a, b = a.json(), b.json()
+    assert len({a["refresh_token"], b["refresh_token"], first["refresh_token"]}) == 3
+    assert rpc(client, a["access_token"], "tools/list").status_code == 200
+    assert rpc(client, b["access_token"], "tools/list").status_code == 200
+    # the new refresh tokens are fresh, so each still rotates normally
+    c = refresh(b["refresh_token"])
+    assert c.status_code == 200
+    # a third use of the first token, after the window: invalid_grant and the whole family is revoked
+    clock.now += REUSE_GRACE
+    r = refresh(first["refresh_token"])
+    assert r.status_code == 400 and r.json()["error"] == "invalid_grant"
+    for access in (a["access_token"], b["access_token"], c.json()["access_token"]):
+        assert rpc(client, access, "tools/list").status_code == 401
+    assert refresh(c.json()["refresh_token"]).json()["error"] == "invalid_grant"
+    audit = (tmp_path / "remote" / "audit.log").read_text()
+    assert '"refresh_reuse_in_grace"' in audit and '"refresh_reuse_revoked"' in audit
 
 
 def test_basic_auth_client_id_is_parsed_for_rate_limits():

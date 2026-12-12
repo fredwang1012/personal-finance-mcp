@@ -20,9 +20,10 @@ Rules enforced here:
 - Logins in progress are capped per client (2), per IP (5) and in total (50). A stranger's logins never push out
   one for an approved client, so registrations from elsewhere cannot block the owner's sign-in.
 - The `resource` (RFC 8707) must be this server's MCP URL; tokens are bound to it and checked on every request.
-- Access tokens live one hour. Refresh tokens rotate on every use; presenting a used one (or losing a race to use it)
-  revokes its whole family. A code works once; replaying it revokes what it issued, and a wrong PKCE verifier
-  burns it.
+- Access tokens live one hour. Refresh tokens rotate on every use. Presenting a used one again within REUSE_GRACE
+  seconds of its first use (Claude refreshing twice at once, proactively and on a 401) gets a fresh pair in the same
+  family; after that it revokes the whole family. A code works once; replaying it revokes what it issued, and a
+  wrong PKCE verifier burns it.
 - Codes and tokens are random strings stored only as HMAC-SHA256 digests keyed by the signing key; client secrets
   are derived from the signing key and never stored. Rotating the key invalidates every token and every
   confidential client's secret, but not the approval of public clients (Claude registers as one): revoke those with
@@ -70,6 +71,9 @@ SCOPE = "finance.read"
 ACCESS_TTL = 3600
 REFRESH_TTL = 30 * 86400
 FAMILY_MAX_AGE = 90 * 86400  # after this the owner signs in again, however often Claude refreshed
+# A used refresh token presented again within this many seconds is a race, not theft: it gets a fresh pair in the same
+# family instead of revoking the login. Trade-off: a stolen refresh token has this window to win a race too.
+REUSE_GRACE = 20
 CODE_TTL = 300
 LOGIN_TTL = 600
 CONSENT_TTL = 300
@@ -655,7 +659,7 @@ class OwnerOAuthProvider:
         row = self._row(refresh_token, "refresh")
         if row is None or row["client_id"] != client.client_id:
             return None
-        if row["used_at"] is not None:
+        if row["used_at"] is not None and not self._in_grace(row):
             # a rotated-out refresh token came back: it may have been stolen, so end the whole session
             self._revoke_family(row["family"])
             self.audit.event("refresh_reuse_revoked", client=client.client_id)
@@ -674,12 +678,23 @@ class OwnerOAuthProvider:
         with self._lock:
             used = self.db.execute("UPDATE tokens SET used_at = ? WHERE hash = ? AND used_at IS NULL",
                                    (self.clock(), row["hash"])).rowcount
-        if used != 1:  # lost a race with another use of the same refresh token: treat it as reuse
-            self._revoke_family(row["family"])
-            self.audit.event("refresh_reuse_revoked", client=client.client_id)
-            raise TokenError("invalid_grant", "refresh token already used")
-        self.audit.event("token_refreshed", client=client.client_id)
+        if used != 1:  # another use of the same refresh token came first
+            row = self._row(refresh_token.token, "refresh")  # re-read: its used_at, or gone if the family was revoked
+            if row is None:
+                raise TokenError("invalid_grant", "refresh token does not exist")
+            if not self._in_grace(row):
+                self._revoke_family(row["family"])
+                self.audit.event("refresh_reuse_revoked", client=client.client_id)
+                raise TokenError("invalid_grant", "refresh token already used")
+            self.audit.event("refresh_reuse_in_grace", client=client.client_id)
+        else:
+            self.audit.event("token_refreshed", client=client.client_id)
+        # same family and family_created, so the FAMILY_MAX_AGE cap still holds
         return self._issue(client.client_id, scopes, row["subject"], row["family"], row["family_created"])
+
+    def _in_grace(self, row: dict) -> bool:
+        """A used refresh token presented again within REUSE_GRACE seconds of its first use."""
+        return row["used_at"] is not None and 0 <= self.clock() - row["used_at"] <= REUSE_GRACE
 
     async def load_access_token(self, token: str) -> AccessToken | None:
         row = self._row(token, "access")
