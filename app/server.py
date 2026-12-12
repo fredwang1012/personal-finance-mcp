@@ -123,8 +123,8 @@ def holdings(account: str = "", detail: Detail = "concise", limit: int = tools.D
     return _run(tools.holdings, account, detail, limit)
 
 
-@_tool("Investment activity, newest first, in/out totals per currency. kind: buy, sell, dividend, fee, "
-       "deposit... or 'investment'." + UNTRUSTED_SHORT)
+@_tool("Investment activity, newest first, in/out totals per currency. kind: buy, sell, dividend, distribution, "
+       "fee, tax... or 'investment'." + UNTRUSTED_SHORT)
 def transactions(days: int = 90, account: str = "", symbol: str = "", kind: str = "", limit: int = 25,
                  detail: Detail = "concise") -> str:
     return _run(tools.transactions, days, account, symbol, kind, limit, detail)

@@ -46,7 +46,6 @@ from decimal import ROUND_HALF_UP, Decimal
 from typing import Any, Callable
 
 from app import store
-from app.csvimport import _activity_type
 from app.plaid_client import PlaidAPI, PlaidError
 from app.redact import clean_text, cut, short_hash
 
@@ -69,7 +68,23 @@ MAX_KIND = 24
 # Plaid's documented enums; anything else (a hostile or new value) is shown as "other" rather than echoed
 SECURITY_TYPES = {"cash", "cryptocurrency", "derivative", "equity", "etf", "fixed income", "loan", "mutual fund",
                   "other"}
-PLAID_TX_TYPES = {"cancel", "cash"}  # the documented types _activity_type does not already map
+# Plaid investment transaction kinds (see plaid_tx_kind). buy, sell, transfer and cancel follow the type whatever the
+# subtype (every reinvestment is a purchase, so it stays "buy"); cash and fee rows are named by their subtype, and an
+# unknown subtype falls back to the type ("cash" or "fee"). Keys are normalised: lower case, "-" and "_" as spaces.
+PLAID_TYPE_KINDS = {"buy": "buy", "sell": "sell", "transfer": "transfer", "cancel": "cancel"}
+PLAID_SUBTYPE_KINDS = {
+    **dict.fromkeys(("dividend", "qualified dividend", "non qualified dividend"), "dividend"),
+    # capital gain distributions and return of capital: income from a fund, but not a dividend
+    **dict.fromkeys(("long term capital gain", "short term capital gain", "unqualified gain", "return of principal"),
+                    "distribution"),
+    **dict.fromkeys(("interest", "interest receivable"), "interest"),
+    **dict.fromkeys(("account fee", "legal fee", "management fee", "margin expense", "transfer fee", "trust fee"),
+                    "fee"),
+    **dict.fromkeys(("tax", "tax withheld", "non resident tax"), "tax"),
+    **dict.fromkeys(("contribution", "deposit"), "deposit"),
+    "withdrawal": "withdrawal",
+}
+PLAID_FALLBACK_KINDS = {"cash": "cash", "fee": "fee"}  # cash or fee with a subtype not listed above
 DATE_RE = re.compile(r"\d{4}-\d{2}-\d{2}")
 # Only these fields of each Plaid response are ever read, so only these are kept in the cache
 KEEP = {
@@ -134,7 +149,7 @@ SUMMARY_NOTE = ("by_kind is from balances. cash_total_estimate = chequing and ca
 US_EXCHANGES = {"XNAS", "XNYS", "ARCX", "BATS", "XASE", "XNGS", "XNCM", "IEXG", "EDGX", "BATY"}
 US_LISTED_NOTE = ("Some US-listed holdings were reported as CAD by the institution; they are shown in USD based on "
                   "their exchange. Account balances are already in CAD.")
-INVESTMENT_TYPES = {"buy", "sell", "dividend"}
+INVESTMENT_TYPES = {"buy", "sell", "dividend", "distribution"}
 LINK_CMD = "python -m app.cli link"
 TOKEN_RE = re.compile(r"(?:access|link|public)-[a-z]+-[\w-]+")
 # Plaid item and account ids are long letter-digit runs (37 characters); nothing a tool should show looks like that,
@@ -606,17 +621,36 @@ def _plaid_transactions(
             continue
         sec = securities.get(t.get("security_id")) or {}
         plaid_type, subtype = _enum(t.get("type")).lower(), _enum(t.get("subtype")).lower()
-        kind = _activity_type(f"{subtype} {plaid_type}")
         amount = _dec(t.get("amount"))
         rows.append({
             "date": _date(t.get("date")), "description": clean(t.get("name") or ""),
             "amount": _str(-amount if amount is not None else None),
             "currency": _row_currency(t, sec, acct, notes),
-            "type": (plaid_type if plaid_type in PLAID_TX_TYPES else "other") if kind == "other" else kind,
+            "type": plaid_tx_kind(plaid_type, subtype),
             "symbol": _symbol(sec, clean),
             "account_id": acct["id"], "account": acct["name"], "account_mask": acct["mask"], "source": "plaid",
         })
     return rows
+
+
+def _tx_key(raw: str) -> str:
+    return " ".join(raw.lower().replace("-", " ").replace("_", " ").split())
+
+
+def plaid_tx_kind(plaid_type: str, subtype: str) -> str:
+    """The kind of a Plaid investment transaction, always one of a fixed set (never the raw text).
+
+    Plaid's type is coarse and its subtype is fine-grained, and the same subtype appears under several types
+    ("dividend reinvestment" is a buy, "dividend" under cash or fee is income). So the type decides for buy, sell,
+    transfer and cancel; the subtype decides for cash and fee, falling back to the type. Anything else is "other".
+    The CSV classifier (csvimport._activity_type) is not used here: it matches loose words in free text.
+    """
+    type_key = _tx_key(plaid_type)
+    if type_key in PLAID_TYPE_KINDS:
+        return PLAID_TYPE_KINDS[type_key]
+    if type_key in PLAID_FALLBACK_KINDS:
+        return PLAID_SUBTYPE_KINDS.get(_tx_key(subtype), PLAID_FALLBACK_KINDS[type_key])
+    return "other"
 
 
 def _row_currency(row: dict, sec: dict, acct: dict, notes: list[str]) -> str | None:
