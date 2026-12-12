@@ -8,7 +8,7 @@ dependencies = [
     "plaid-python>=46.0,<48",  # 48 is a rewritten SDK (old one moved to plaid.legacy); migrate deliberately
     "keyring>=25.7",
     "pydantic-settings>=2.16.4",
-    "cryptography>=50.0",  # already locked via mcp (pyjwt[crypto]); used directly by app/bundle.py
+    "cryptography>=51.0.1",  # already locked via mcp (pyjwt[crypto]); used directly by app/bundle.py
 ]
 
 [dependency-groups]
