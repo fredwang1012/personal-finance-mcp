@@ -390,8 +390,11 @@ def test_no_route_or_code_path_can_write(remote):
     assert paths == {"/.well-known/oauth-authorization-server", "/authorize", "/token", "/register", "/mcp",
                      "/.well-known/oauth-protected-resource/mcp", GITHUB_CALLBACK_PATH, "/oauth/consent",
                      "/oauth/pending"}
-    # the HTTP server's code never references a Plaid call that links, unlinks or moves anything
-    writes = ("item_remove", "exchange_public_token", "create_link_token", "link_token", "transfer", "payment")
+    # the HTTP server's code never references a Plaid call that links, unlinks or moves anything. "transfer_" and not
+    # "transfer": every plaid-python Transfer method is named transfer_* or *_transfer_* (transfer_create,
+    # bank_transfer_create, ...), while "transfer" alone is also an investment transaction kind that tools.py names
+    writes = ("item_remove", "exchange_public_token", "create_link_token", "link_token", "transfer_", "payment")
+    assert [w for w in writes if w in "api.transfer_create(" + "api.bank_transfer_create("] == ["transfer_"]
     for module in ("server.py", "tools.py", "remote.py", "auth.py", "audit.py"):
         source = (ROOT / "app" / module).read_text()
         assert not [w for w in writes if w in source], module
