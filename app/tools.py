@@ -46,7 +46,7 @@ from decimal import ROUND_HALF_UP, Decimal
 from typing import Any, Callable
 
 from app import store
-from app.plaid_client import PlaidAPI, PlaidError
+from app.plaid_client import REQUEST_TIMEOUT, PlaidAPI, PlaidError
 from app.redact import clean_text, cut, short_hash
 
 MAX_DAYS = 730
@@ -286,17 +286,36 @@ def _clamp(value: int, high: int, low: int = 1) -> int:
     return max(low, min(int(value), high))
 
 
+INFLIGHT_WAIT = REQUEST_TIMEOUT + 5  # seconds a caller waits for another thread's identical Plaid call
+
+
+class _InFlight:
+    """One fetch in progress: followers wait on `done`, then read `value` (ok) or `error`."""
+
+    def __init__(self):
+        self.done = threading.Event()
+        self.ok = False
+        self.value: Any = None
+        self.error: Exception | None = None
+
+
 class PlaidCache:
     """Per-process, in-memory cache of raw Plaid responses with a TTL. Thread-safe; never written to disk.
 
     Keys hold the item id, a digest of its access token (never the token), the endpoint and its arguments, so one
     item's data can never be served for another, and a re-linked item with a new token misses. Failed calls are not
     stored. Callers get deep copies, so nothing a tool does can change a cached response.
+
+    Identical fetches in flight are shared: when several tools run at once on a cold cache, the first caller for a
+    key fetches and the others wait for its result (or its exception). A follower that waits longer than `wait`
+    seconds (a stuck leader) fetches for itself rather than hang.
     """
 
-    def __init__(self, ttl: float = CACHE_TTL, clock: Callable[[], float] = time.monotonic):
-        self.ttl, self.clock = ttl, clock
+    def __init__(self, ttl: float = CACHE_TTL, clock: Callable[[], float] = time.monotonic,
+                 wait: float = INFLIGHT_WAIT):
+        self.ttl, self.clock, self.wait = ttl, clock, wait
         self._data: dict[tuple, tuple[float, Any, float]] = {}  # key -> (stored at, value, ttl)
+        self._inflight: dict[tuple, _InFlight] = {}
         self._lock = threading.Lock()
 
     @staticmethod
@@ -309,12 +328,38 @@ class PlaidCache:
             hit = self._data.get(key)
             if hit and self.clock() - hit[0] < hit[2]:
                 return copy.deepcopy(hit[1])
-        value = fetch()  # an exception propagates and nothing is stored
+            flight = self._inflight.get(key)
+            leader = flight is None
+            if leader:
+                flight = self._inflight[key] = _InFlight()
+        if not leader:
+            if flight.done.wait(self.wait):
+                if flight.ok:
+                    return copy.deepcopy(flight.value)
+                if flight.error is not None:
+                    raise flight.error
+            # the leader is stuck or was interrupted (not an ordinary exception): fetch alone rather than hang
+            return copy.deepcopy(self._fetch_and_store(key, fetch, ttl))
+        try:
+            flight.value = self._fetch_and_store(key, fetch, ttl)
+            flight.ok = True
+        except Exception as exc:  # an exception propagates to every waiter and nothing is stored
+            flight.error = exc
+            raise
+        finally:
+            with self._lock:
+                if self._inflight.get(key) is flight:
+                    del self._inflight[key]
+            flight.done.set()
+        return copy.deepcopy(flight.value)
+
+    def _fetch_and_store(self, key: tuple, fetch: Callable[[], Any], ttl: float | None) -> Any:
+        value = fetch()
         with self._lock:
             now = self.clock()
             self._data = {k: v for k, v in self._data.items() if now - v[0] < v[2]}
             self._data[key] = (now, value, self.ttl if ttl is None else ttl)
-        return copy.deepcopy(value)
+        return value
 
     def clear(self) -> None:
         with self._lock:
