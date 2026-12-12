@@ -5,7 +5,7 @@ description = "Local read-only MCP server for Wealthsimple data via Plaid, with 
 requires-python = ">=3.12,<3.15"
 dependencies = [
     "mcp>=2.3,<3",  # the code uses SDK internals (middleware, metadata handler, routes): upgrade deliberately
-    "plaid-python>=46.0,<48",  # 48 is a rewritten SDK (old one moved to plaid.legacy); migrate deliberately
+    "plaid-python>=47.0.0,<48",  # 48 is a rewritten SDK (old one moved to plaid.legacy); migrate deliberately
     "keyring>=25.7",
     "pydantic-settings>=2.16.4",
     "cryptography>=50.0",  # already locked via mcp (pyjwt[crypto]); used directly by app/bundle.py
