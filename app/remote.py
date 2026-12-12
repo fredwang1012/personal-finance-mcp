@@ -509,10 +509,12 @@ def build_app(cfg: RemoteConfig, github, limits: Limits = Limits(), clock: Calla
 
 def _advertise_public_clients(app, settings: AuthSettings) -> None:
     """The SDK's AS metadata omits `none` from token_endpoint_auth_methods_supported although its token endpoint
-    accepts public clients (Claude registers as one). Serve the same document with `none` added."""
+    accepts public clients (Claude registers as one). Serve the same document with `none` added, and with
+    authorization_response_iss_parameter_supported, since the provider adds `iss` to its authorization responses."""
     metadata = build_metadata(settings.issuer_url, settings.service_documentation_url,
                               settings.client_registration_options, settings.revocation_options)
     metadata.token_endpoint_auth_methods_supported = ["none", "client_secret_post", "client_secret_basic"]
+    metadata.authorization_response_iss_parameter_supported = True
     path = "/.well-known/oauth-authorization-server"
     for i, route in enumerate(app.router.routes):
         if getattr(route, "path", None) == path:

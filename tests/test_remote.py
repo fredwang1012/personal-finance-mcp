@@ -129,6 +129,7 @@ def login_code(client, client_id, verifier) -> str:
     assert r.status_code == 302
     back = query(r.headers["location"])
     assert r.headers["location"].startswith(CB + "?") and back["state"] == "claude-state"
+    assert back["iss"] == PUBLIC  # RFC 9207: the issuer exactly as in the metadata
     return back["code"]
 
 
@@ -313,7 +314,7 @@ def test_consent_page_names_client_escaped_and_deny_returns_access_denied(remote
     csrf = re.search(r"name=csrf value='([^']+)'", page.text).group(1)
     r = client.post("/oauth/consent", data={"consent_id": consent_id, "csrf": csrf, "action": "deny"},
                     follow_redirects=False)
-    assert query(r.headers["location"]) == {"error": "access_denied", "state": "claude-state"}
+    assert query(r.headers["location"]) == {"error": "access_denied", "state": "claude-state", "iss": PUBLIC}
 
 
 def test_github_state_is_single_use(remote):
@@ -356,6 +357,31 @@ def test_metadata_documents(remote):
     assert asm["response_types_supported"] == ["code"]
     assert set(asm["grant_types_supported"]) == {"authorization_code", "refresh_token"}
     assert "revocation_endpoint" not in asm
+    assert asm["authorization_response_iss_parameter_supported"] is True
+
+
+def test_authorization_responses_carry_the_served_issuer(remote):
+    client, provider, _ = remote
+    issuer = client.get("/.well-known/oauth-authorization-server").json()["issuer"]
+    assert issuer == PUBLIC and not issuer.endswith("/")
+    client_id = register(client, provider)["client_id"]
+    login_code(client, client_id, "v" * 50)  # asserts iss on the success redirect
+    # GitHub sends the owner back with an error: the access_denied redirect carries iss too
+    r = start_login(client, client_id, "w" * 50)
+    state = query(r.headers["location"])["state"]
+    r = client.get(GITHUB_CALLBACK_PATH, params={"error": "access_denied", "state": state}, follow_redirects=False)
+    assert r.status_code == 302 and r.headers["location"].startswith(CB + "?")
+    assert query(r.headers["location"]) == {"error": "access_denied", "state": "claude-state", "iss": issuer}
+
+
+def test_issuer_has_no_trailing_slash_even_if_configured_with_one(tmp_path, plaid):
+    app, provider, _ = make(tmp_path, public=PUBLIC + "/")
+    try:
+        with TestClient(app, base_url=PUBLIC) as client:
+            assert client.get("/.well-known/oauth-authorization-server").json()["issuer"] == PUBLIC
+            assert provider.cfg.issuer == PUBLIC
+    finally:
+        provider.close()
 
 
 def test_tools_list_over_http_is_read_only_and_complete(remote):

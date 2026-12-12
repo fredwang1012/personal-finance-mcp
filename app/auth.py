@@ -114,6 +114,11 @@ class AuthConfig:
     def resource(self) -> str:
         return self.public_url.rstrip("/") + "/mcp"
 
+    @property
+    def issuer(self) -> str:
+        """The `issuer` of the authorization server metadata, exactly as served (no trailing slash)."""
+        return self.public_url.rstrip("/")
+
 
 class GitHubError(Exception):
     """Login at GitHub failed; carries no response body."""
@@ -330,7 +335,11 @@ class OwnerOAuthProvider:
             del table[key]
 
     def _redirect_error(self, pending: dict, error: str) -> RedirectResponse:
-        url = construct_redirect_uri(pending["redirect_uri"], error=error, state=pending["state"])
+        # every authorization response this provider sends carries `iss` (RFC 9207, a SHOULD in the MCP 2026-07-28
+        # spec) so a client talking to several servers can tell which one answered. The SDK's own error redirects
+        # from /authorize (bad scope or resource, before this provider runs) still lack it; that is minor.
+        url = construct_redirect_uri(pending["redirect_uri"], error=error, state=pending["state"],
+                                     iss=self.cfg.issuer)
         return RedirectResponse(url, status_code=302, headers={"Cache-Control": "no-store"})
 
     # --- clients (dynamic registration) -------------------------------------------------------------------------
@@ -557,7 +566,7 @@ class OwnerOAuthProvider:
             self._expire(self._codes, self.clock())
             self._codes[self._digest("code", code)] = {**entry, "expires_at": self.clock() + CODE_TTL}
         self.audit.event("consent_approved", client=entry["client_id"])
-        url = construct_redirect_uri(entry["redirect_uri"], code=code, state=entry["state"])
+        url = construct_redirect_uri(entry["redirect_uri"], code=code, state=entry["state"], iss=self.cfg.issuer)
         clear = f"{CONSENT_COOKIE}=; Path=/; Secure; HttpOnly; SameSite=Strict; Max-Age=0"
         return RedirectResponse(url, status_code=302, headers={"Cache-Control": "no-store", "Set-Cookie": clear})
 
