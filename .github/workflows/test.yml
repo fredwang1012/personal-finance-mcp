@@ -1,0 +1,41 @@
+name: tests
+
+# Linux only, no secrets. The tests use fakes for Plaid, the keychain and the Bank of Canada rate, so nothing here
+# reaches Plaid or any paid service. Only the pip-audit step goes online (to PyPI's advisory data).
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: tests-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  pytest:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        python: ["3.12", "3.14"]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951  # v10.4.2
+        with:
+          python-version: ${{ matrix.python }}
+      - name: Check the lock matches pyproject.toml
+        run: uv lock --check
+      - name: Install
+        run: uv sync --frozen
+      - name: Test
+        run: uv run --frozen pytest -q
+      - name: Audit dependencies (advisory only)
+        if: matrix.python == '3.12'
+        continue-on-error: true
+        run: uv run --frozen --with pip-audit pip-audit

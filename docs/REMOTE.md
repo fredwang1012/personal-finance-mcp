@@ -338,11 +338,21 @@ of the access token; update mode leaves the token unchanged, so the VM needs not
 - **Audit log:** `/var/lib/personal-finance-mcp/audit.log`, JSON lines. It records:
   - tool calls: tool name, time and OAuth client id only, never arguments or results;
   - OAuth events: registration, login allowed or denied (with the denied GitHub id), consent, token issue, refresh,
-    and refresh-token reuse.
+    refresh-token reuse inside the grace window (`refresh_reuse_in_grace`) and reuse that revoked a login
+    (`refresh_reuse_revoked`). `sudo grep -c refresh_reuse /var/lib/personal-finance-mcp/audit.log` shows how
+    often Claude races itself.
 - **Tokens:**
   - Access tokens last 1 hour.
   - Refresh tokens rotate on every use and last 30 days, and you sign in again after 90 days at most.
-  - Reusing an old refresh token, or two uses racing, revokes that whole login.
+  - Claude refreshes both ahead of expiry and on a 401, so two refreshes can present the same token at once. A used
+    refresh token presented again within 20 seconds (`REUSE_GRACE` in `app/auth.py`) gets a fresh pair in the same
+    login instead of an error. After 20 seconds, reusing it revokes that whole login and returns `invalid_grant`.
+    The trade-off: someone who stole a refresh token and uses it within 20 seconds of the owner's Claude also gets
+    tokens, where before the race would have ended the login for both. The 90-day cap still applies.
+  - Authorization responses (the redirect back to Claude after consent, and `access_denied`) carry `iss`, the
+    issuer from the metadata (RFC 9207), and the metadata says so with
+    `authorization_response_iss_parameter_supported`. The SDK's own early errors from `/authorize` (for example a
+    wrong `resource`) do not carry it.
   - A code works once. Replaying it revokes the tokens it issued, and a wrong PKCE verifier destroys it.
   - Codes and tokens are stored only as HMAC digests keyed by the signing key.
 - **Limits:**

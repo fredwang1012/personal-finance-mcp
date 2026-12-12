@@ -46,8 +46,7 @@ from decimal import ROUND_HALF_UP, Decimal
 from typing import Any, Callable
 
 from app import store
-from app.csvimport import _activity_type
-from app.plaid_client import PlaidAPI, PlaidError
+from app.plaid_client import REQUEST_TIMEOUT, PlaidAPI, PlaidError
 from app.redact import clean_text, cut, short_hash
 
 MAX_DAYS = 730
@@ -69,7 +68,23 @@ MAX_KIND = 24
 # Plaid's documented enums; anything else (a hostile or new value) is shown as "other" rather than echoed
 SECURITY_TYPES = {"cash", "cryptocurrency", "derivative", "equity", "etf", "fixed income", "loan", "mutual fund",
                   "other"}
-PLAID_TX_TYPES = {"cancel", "cash"}  # the documented types _activity_type does not already map
+# Plaid investment transaction kinds (see plaid_tx_kind). buy, sell, transfer and cancel follow the type whatever the
+# subtype (every reinvestment is a purchase, so it stays "buy"); cash and fee rows are named by their subtype, and an
+# unknown subtype falls back to the type ("cash" or "fee"). Keys are normalised: lower case, "-" and "_" as spaces.
+PLAID_TYPE_KINDS = {"buy": "buy", "sell": "sell", "transfer": "transfer", "cancel": "cancel"}
+PLAID_SUBTYPE_KINDS = {
+    **dict.fromkeys(("dividend", "qualified dividend", "non qualified dividend"), "dividend"),
+    # capital gain distributions and return of capital: income from a fund, but not a dividend
+    **dict.fromkeys(("long term capital gain", "short term capital gain", "unqualified gain", "return of principal"),
+                    "distribution"),
+    **dict.fromkeys(("interest", "interest receivable"), "interest"),
+    **dict.fromkeys(("account fee", "legal fee", "management fee", "margin expense", "transfer fee", "trust fee"),
+                    "fee"),
+    **dict.fromkeys(("tax", "tax withheld", "non resident tax"), "tax"),
+    **dict.fromkeys(("contribution", "deposit"), "deposit"),
+    "withdrawal": "withdrawal",
+}
+PLAID_FALLBACK_KINDS = {"cash": "cash", "fee": "fee"}  # cash or fee with a subtype not listed above
 DATE_RE = re.compile(r"\d{4}-\d{2}-\d{2}")
 # Only these fields of each Plaid response are ever read, so only these are kept in the cache
 KEEP = {
@@ -134,7 +149,7 @@ SUMMARY_NOTE = ("by_kind is from balances. cash_total_estimate = chequing and ca
 US_EXCHANGES = {"XNAS", "XNYS", "ARCX", "BATS", "XASE", "XNGS", "XNCM", "IEXG", "EDGX", "BATY"}
 US_LISTED_NOTE = ("Some US-listed holdings were reported as CAD by the institution; they are shown in USD based on "
                   "their exchange. Account balances are already in CAD.")
-INVESTMENT_TYPES = {"buy", "sell", "dividend"}
+INVESTMENT_TYPES = {"buy", "sell", "dividend", "distribution"}
 LINK_CMD = "python -m app.cli link"
 TOKEN_RE = re.compile(r"(?:access|link|public)-[a-z]+-[\w-]+")
 # Plaid item and account ids are long letter-digit runs (37 characters); nothing a tool should show looks like that,
@@ -271,17 +286,36 @@ def _clamp(value: int, high: int, low: int = 1) -> int:
     return max(low, min(int(value), high))
 
 
+INFLIGHT_WAIT = REQUEST_TIMEOUT + 5  # seconds a caller waits for another thread's identical Plaid call
+
+
+class _InFlight:
+    """One fetch in progress: followers wait on `done`, then read `value` (ok) or `error`."""
+
+    def __init__(self):
+        self.done = threading.Event()
+        self.ok = False
+        self.value: Any = None
+        self.error: Exception | None = None
+
+
 class PlaidCache:
     """Per-process, in-memory cache of raw Plaid responses with a TTL. Thread-safe; never written to disk.
 
     Keys hold the item id, a digest of its access token (never the token), the endpoint and its arguments, so one
     item's data can never be served for another, and a re-linked item with a new token misses. Failed calls are not
     stored. Callers get deep copies, so nothing a tool does can change a cached response.
+
+    Identical fetches in flight are shared: when several tools run at once on a cold cache, the first caller for a
+    key fetches and the others wait for its result (or its exception). A follower that waits longer than `wait`
+    seconds (a stuck leader) fetches for itself rather than hang.
     """
 
-    def __init__(self, ttl: float = CACHE_TTL, clock: Callable[[], float] = time.monotonic):
-        self.ttl, self.clock = ttl, clock
+    def __init__(self, ttl: float = CACHE_TTL, clock: Callable[[], float] = time.monotonic,
+                 wait: float = INFLIGHT_WAIT):
+        self.ttl, self.clock, self.wait = ttl, clock, wait
         self._data: dict[tuple, tuple[float, Any, float]] = {}  # key -> (stored at, value, ttl)
+        self._inflight: dict[tuple, _InFlight] = {}
         self._lock = threading.Lock()
 
     @staticmethod
@@ -294,12 +328,38 @@ class PlaidCache:
             hit = self._data.get(key)
             if hit and self.clock() - hit[0] < hit[2]:
                 return copy.deepcopy(hit[1])
-        value = fetch()  # an exception propagates and nothing is stored
+            flight = self._inflight.get(key)
+            leader = flight is None
+            if leader:
+                flight = self._inflight[key] = _InFlight()
+        if not leader:
+            if flight.done.wait(self.wait):
+                if flight.ok:
+                    return copy.deepcopy(flight.value)
+                if flight.error is not None:
+                    raise flight.error
+            # the leader is stuck or was interrupted (not an ordinary exception): fetch alone rather than hang
+            return copy.deepcopy(self._fetch_and_store(key, fetch, ttl))
+        try:
+            flight.value = self._fetch_and_store(key, fetch, ttl)
+            flight.ok = True
+        except Exception as exc:  # an exception propagates to every waiter and nothing is stored
+            flight.error = exc
+            raise
+        finally:
+            with self._lock:
+                if self._inflight.get(key) is flight:
+                    del self._inflight[key]
+            flight.done.set()
+        return copy.deepcopy(flight.value)
+
+    def _fetch_and_store(self, key: tuple, fetch: Callable[[], Any], ttl: float | None) -> Any:
+        value = fetch()
         with self._lock:
             now = self.clock()
             self._data = {k: v for k, v in self._data.items() if now - v[0] < v[2]}
             self._data[key] = (now, value, self.ttl if ttl is None else ttl)
-        return copy.deepcopy(value)
+        return value
 
     def clear(self) -> None:
         with self._lock:
@@ -606,17 +666,36 @@ def _plaid_transactions(
             continue
         sec = securities.get(t.get("security_id")) or {}
         plaid_type, subtype = _enum(t.get("type")).lower(), _enum(t.get("subtype")).lower()
-        kind = _activity_type(f"{subtype} {plaid_type}")
         amount = _dec(t.get("amount"))
         rows.append({
             "date": _date(t.get("date")), "description": clean(t.get("name") or ""),
             "amount": _str(-amount if amount is not None else None),
             "currency": _row_currency(t, sec, acct, notes),
-            "type": (plaid_type if plaid_type in PLAID_TX_TYPES else "other") if kind == "other" else kind,
+            "type": plaid_tx_kind(plaid_type, subtype),
             "symbol": _symbol(sec, clean),
             "account_id": acct["id"], "account": acct["name"], "account_mask": acct["mask"], "source": "plaid",
         })
     return rows
+
+
+def _tx_key(raw: str) -> str:
+    return " ".join(raw.lower().replace("-", " ").replace("_", " ").split())
+
+
+def plaid_tx_kind(plaid_type: str, subtype: str) -> str:
+    """The kind of a Plaid investment transaction, always one of a fixed set (never the raw text).
+
+    Plaid's type is coarse and its subtype is fine-grained, and the same subtype appears under several types
+    ("dividend reinvestment" is a buy, "dividend" under cash or fee is income). So the type decides for buy, sell,
+    transfer and cancel; the subtype decides for cash and fee, falling back to the type. Anything else is "other".
+    The CSV classifier (csvimport._activity_type) is not used here: it matches loose words in free text.
+    """
+    type_key = _tx_key(plaid_type)
+    if type_key in PLAID_TYPE_KINDS:
+        return PLAID_TYPE_KINDS[type_key]
+    if type_key in PLAID_FALLBACK_KINDS:
+        return PLAID_SUBTYPE_KINDS.get(_tx_key(subtype), PLAID_FALLBACK_KINDS[type_key])
+    return "other"
 
 
 def _row_currency(row: dict, sec: dict, acct: dict, notes: list[str]) -> str | None:

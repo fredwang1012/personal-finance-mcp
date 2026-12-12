@@ -1082,6 +1082,121 @@ def test_cached_responses_are_not_shared_mutable_state():
     assert cache.get(("k",), lambda: None) == {"accounts": [{"name": "x"}]}
 
 
+class _SpyInFlight(tools._InFlight):
+    """Records when a follower starts waiting, so a test can release the leader only after that."""
+
+    waiting = None  # set per test
+
+    def __init__(self):
+        super().__init__()
+        spy = self
+
+        class Done(threading.Event):
+            def wait(self, timeout=None):
+                spy.waiting.set()
+                return super().wait(timeout)
+
+        self.done = Done()
+
+
+@pytest.fixture
+def follower_waiting(monkeypatch):
+    waiting = threading.Event()
+    monkeypatch.setattr(_SpyInFlight, "waiting", waiting)
+    monkeypatch.setattr(tools, "_InFlight", _SpyInFlight)
+    return waiting
+
+
+def _leader_and_follower(cache, fetch, fetching, waiting, release):
+    """Run get() for one key on two threads: the follower starts while the leader's fetch is in progress."""
+    results: dict[str, object] = {}
+
+    def call(name):
+        try:
+            results[name] = cache.get(("k",), fetch)
+        except Exception as exc:  # checked by the caller
+            results[name] = exc
+
+    leader = threading.Thread(target=call, args=("leader",))
+    leader.start()
+    assert fetching.wait(5)
+    follower = threading.Thread(target=call, args=("follower",))
+    follower.start()
+    assert waiting.wait(5)  # the follower is waiting on the leader's fetch
+    release.set()
+    leader.join(5)
+    follower.join(5)
+    return results
+
+
+def test_concurrent_identical_fetches_are_shared(follower_waiting):
+    fetching, release, calls = threading.Event(), threading.Event(), []
+
+    def fetch():
+        calls.append(1)
+        fetching.set()
+        assert release.wait(5)
+        return {"accounts": [{"name": "x"}]}
+
+    cache = tools.PlaidCache()
+    results = _leader_and_follower(cache, fetch, fetching, follower_waiting, release)
+    assert len(calls) == 1
+    assert results["leader"] == results["follower"] == {"accounts": [{"name": "x"}]}
+    assert results["leader"] is not results["follower"]  # each caller still gets its own copy
+    assert cache._inflight == {}
+
+
+def test_failing_leader_raises_in_every_waiter_and_is_not_cached(follower_waiting):
+    fetching, release, calls = threading.Event(), threading.Event(), []
+
+    def fetch():
+        calls.append(1)
+        fetching.set()
+        assert release.wait(5)
+        raise PlaidError("INTERNAL_SERVER_ERROR", "synthetic failure")
+
+    cache = tools.PlaidCache()
+    results = _leader_and_follower(cache, fetch, fetching, follower_waiting, release)
+    assert len(calls) == 1
+    assert isinstance(results["leader"], PlaidError) and isinstance(results["follower"], PlaidError)
+    assert cache._inflight == {} and cache._data == {}
+    assert cache.get(("k",), lambda: "retried") == "retried"  # a later call fetches again
+
+
+def test_different_keys_still_fetch_in_parallel():
+    barrier = threading.Barrier(2, timeout=5)
+    cache, results = tools.PlaidCache(), {}
+
+    def call(key):
+        results[key] = cache.get((key,), lambda: (barrier.wait(), key)[1])  # returns only if both run at once
+
+    threads = [threading.Thread(target=call, args=(k,)) for k in ("a", "b")]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join(10)
+    assert results == {"a": "a", "b": "b"}
+
+
+def test_follower_of_a_stuck_leader_fetches_for_itself():
+    started, release = threading.Event(), threading.Event()
+    cache = tools.PlaidCache(wait=0.05)
+
+    def stuck():
+        started.set()
+        release.wait(5)
+        return "late"
+
+    leader = threading.Thread(target=cache.get, args=(("k",), stuck))
+    leader.start()
+    assert started.wait(5)
+    try:
+        assert cache.get(("k",), lambda: "own") == "own"
+    finally:
+        release.set()
+        leader.join(5)
+
+
 def test_items_are_fetched_concurrently_and_merged_in_order(csv_conn):
     barrier = threading.Barrier(2, timeout=5)
 

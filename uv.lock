@@ -429,8 +429,8 @@ dev = [
 requires-dist = [
     { name = "cryptography", specifier = ">=50.0" },
     { name = "keyring", specifier = ">=25.7" },
-    { name = "mcp", specifier = ">=2.3" },
-    { name = "plaid-python", specifier = ">=46.0" },
+    { name = "mcp", specifier = ">=2.3,<3" },
+    { name = "plaid-python", specifier = ">=46.0,<48" },
     { name = "pydantic-settings", specifier = ">=2.16" },
 ]
 
