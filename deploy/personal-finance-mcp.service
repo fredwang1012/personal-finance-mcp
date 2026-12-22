@@ -14,6 +14,9 @@ EnvironmentFile=/etc/personal-finance-mcp/env
 ExecStart=/opt/personal-finance-mcp/.venv/bin/python -m app.cli serve-http
 Restart=on-failure
 RestartSec=5
+# The server cuts off open requests 5 s after a stop (STOP_GRACE_S in app/remote.py). If it still has not
+# exited by then, kill it at 20 s; systemd's default wait is 90 s.
+TimeoutStopSec=20
 
 # Secrets: encrypted with the host key by `systemd-creds encrypt` (deploy/import-credential.sh or
 # `pfmcp import-bundle`), decrypted by systemd into $CREDENTIALS_DIRECTORY, readable only by this service.

@@ -156,6 +156,8 @@ sudo nano /etc/personal-finance-mcp/env
 ```
 
 To update later, repeat the `git archive` line, re-run `setup.sh`, then `sudo systemctl restart personal-finance-mcp`.
+A restart cuts off requests that are still open after 5 seconds, and systemd kills the old process if it has not
+exited after 20, so the stop takes seconds, not the 90 it once did.
 
 ## 6. Store the secrets
 

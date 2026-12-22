@@ -42,6 +42,11 @@ log = logging.getLogger("personal-finance-mcp.remote")
 
 MAX_BODY = 64 * 1024  # MCP requests here are tiny tool calls; DCR and token forms are smaller still
 BODY_TIMEOUT = 10.0  # seconds for the whole request body to arrive before answering 408
+# On a stop, requests already running get this long to finish, then they are cut off. With no limit uvicorn waits
+# for as long as any request stays open, and systemd ended up killing the process after its 90 s (Dec 22 2026, on
+# mcp 2.3.0, which answered GET /mcp with an event stream that never ends). Every tool only reads, so a cut-off
+# request loses nothing.
+STOP_GRACE_S = 5
 ANON_CONCURRENCY = 4  # requests in flight at once per address (/24 or /64) without a bearer token
 NET_CONCURRENCY_FACTOR = 8  # per-/24 in-flight cap as a multiple of the per-address one
 LOOPBACK = ("127.0.0.1", "::1")
@@ -524,6 +529,14 @@ def _advertise_public_clients(app, settings: AuthSettings) -> None:
     raise RuntimeError("authorization server metadata route not found")
 
 
+def uvicorn_options(port: int) -> dict:
+    """How serve() runs uvicorn; a function so the tests can run a real server the same way."""
+    # access_log off: query strings carry OAuth state and GitHub codes. proxy_headers trusts only 127.0.0.1.
+    return {"host": "127.0.0.1", "port": port, "access_log": False, "server_header": False, "proxy_headers": True,
+            "forwarded_allow_ips": "127.0.0.1", "limit_concurrency": 32, "timeout_keep_alive": 5,
+            "timeout_graceful_shutdown": STOP_GRACE_S, "log_level": "warning"}
+
+
 def serve() -> int:
     """Run on 127.0.0.1 with settings and secrets from the configured backend."""
     import sys
@@ -555,7 +568,5 @@ def serve() -> int:
     app, _ = build_app(cfg, GitHub(settings.github_client_id, gh_secret),
                        require_forwarded_for=settings.require_forwarded_for)
     print(f"Serving {cfg.public_url.rstrip('/')}/mcp from http://127.0.0.1:{cfg.port}", file=sys.stderr)
-    # access_log off: query strings carry OAuth state and GitHub codes. proxy_headers trusts only 127.0.0.1.
-    uvicorn.run(app, host="127.0.0.1", port=cfg.port, access_log=False, server_header=False, proxy_headers=True,
-                forwarded_allow_ips="127.0.0.1", limit_concurrency=32, timeout_keep_alive=5, log_level="warning")
+    uvicorn.run(app, **uvicorn_options(cfg.port))
     return 0

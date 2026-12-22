@@ -12,6 +12,7 @@ from pathlib import Path
 import pytest
 from starlette.testclient import TestClient
 
+from app import remote as remote_module
 from app import secrets, server
 from app.auth import (CLAUDE_CALLBACKS, CONSENT_COOKIE, GITHUB_CALLBACK_PATH, REUSE_GRACE, ClientAdmin, fingerprint,
                       s256)
@@ -1215,3 +1216,42 @@ def test_one_ipv4_network_cannot_hold_unbounded_slots():
 
     over, guard = asyncio.run(run())
     assert over[0]["status"] == 429 and guard._in_flight == {}
+
+
+def test_stop_does_not_wait_out_an_open_request(tmp_path, plaid, monkeypatch):
+    # uvicorn waits for open requests before it exits, with no limit unless one is set. On the VM (Dec 22 2026) a
+    # request was still open at a restart, so systemd waited its 90 s and killed the process. This runs a real
+    # uvicorn server the way serve() does, opens a request whose body never arrives (the app would wait
+    # BODY_TIMEOUT for it) and stops the server.
+    import uvicorn
+
+    monkeypatch.setattr(remote_module, "STOP_GRACE_S", 1)  # keep the test quick
+    app, provider, _ = make(tmp_path)
+
+    async def run():
+        uvicorn_server = uvicorn.Server(uvicorn.Config(app, **remote_module.uvicorn_options(0)))
+        serving = asyncio.create_task(uvicorn_server.serve())
+        try:
+            while not uvicorn_server.started:
+                await asyncio.sleep(0.01)
+            port = uvicorn_server.servers[0].sockets[0].getsockname()[1]
+            _, writer = await asyncio.open_connection("127.0.0.1", port)
+            writer.write(b"POST /register HTTP/1.1\r\nHost: vm.example-tailnet.ts.net\r\n"
+                         b"X-Forwarded-For: 203.0.113.5\r\nContent-Type: application/json\r\n"
+                         b"Content-Length: 500\r\n\r\n{")
+            await writer.drain()
+            await asyncio.sleep(0.2)
+
+            uvicorn_server.should_exit = True
+            done, _ = await asyncio.wait({serving}, timeout=5)
+            writer.close()
+            return bool(done)
+        finally:
+            uvicorn_server.force_exit = True
+            serving.cancel()
+            await asyncio.gather(serving, return_exceptions=True)
+
+    try:
+        assert asyncio.run(run()), "the server was still waiting for the open request 5 s after the stop"
+    finally:
+        provider.close()
