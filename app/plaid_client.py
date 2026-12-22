@@ -1,25 +1,28 @@
 """Thin read-only wrapper over plaid-python. Only the investments product is ever requested, and no
-money-movement endpoint is wrapped. Methods return plain dicts so callers and test fakes share one shape."""
+money-movement endpoint is wrapped. Methods return plain dicts so callers and test fakes share one shape.
+
+plaid-python 48 and later ship two SDKs. This module uses the previous one, which Plaid keeps updated as
+`plaid.legacy`; the new one (`plaid.Plaid`) is not used here."""
 import json
 import re
 from datetime import date
 from typing import Any, Protocol
 
-import plaid
-from plaid.api import plaid_api
-from plaid.model.accounts_get_request import AccountsGetRequest
-from plaid.model.country_code import CountryCode
-from plaid.model.institutions_get_by_id_request import InstitutionsGetByIdRequest
-from plaid.model.institutions_get_by_id_request_options import InstitutionsGetByIdRequestOptions
-from plaid.model.investments_holdings_get_request import InvestmentsHoldingsGetRequest
-from plaid.model.investments_transactions_get_request import InvestmentsTransactionsGetRequest
-from plaid.model.investments_transactions_get_request_options import InvestmentsTransactionsGetRequestOptions
-from plaid.model.item_get_request import ItemGetRequest
-from plaid.model.item_public_token_exchange_request import ItemPublicTokenExchangeRequest
-from plaid.model.item_remove_request import ItemRemoveRequest
-from plaid.model.link_token_create_request import LinkTokenCreateRequest
-from plaid.model.link_token_create_request_user import LinkTokenCreateRequestUser
-from plaid.model.products import Products
+import plaid.legacy as plaid
+from plaid.legacy.api import plaid_api
+from plaid.legacy.model.accounts_get_request import AccountsGetRequest
+from plaid.legacy.model.country_code import CountryCode
+from plaid.legacy.model.institutions_get_by_id_request import InstitutionsGetByIdRequest
+from plaid.legacy.model.institutions_get_by_id_request_options import InstitutionsGetByIdRequestOptions
+from plaid.legacy.model.investments_holdings_get_request import InvestmentsHoldingsGetRequest
+from plaid.legacy.model.investments_transactions_get_request import InvestmentsTransactionsGetRequest
+from plaid.legacy.model.investments_transactions_get_request_options import InvestmentsTransactionsGetRequestOptions
+from plaid.legacy.model.item_get_request import ItemGetRequest
+from plaid.legacy.model.item_public_token_exchange_request import ItemPublicTokenExchangeRequest
+from plaid.legacy.model.item_remove_request import ItemRemoveRequest
+from plaid.legacy.model.link_token_create_request import LinkTokenCreateRequest
+from plaid.legacy.model.link_token_create_request_user import LinkTokenCreateRequestUser
+from plaid.legacy.model.products import Products
 
 from app import secrets
 from app.redact import clean_text

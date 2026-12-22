@@ -2,7 +2,7 @@ import json
 from datetime import date
 from types import SimpleNamespace
 
-import plaid
+import plaid.legacy as plaid
 import pytest
 
 from app import plaid_client
@@ -122,7 +122,7 @@ def test_investment_transactions_pages_merge_and_dedupe_securities():
 
 def test_translate_uses_error_message_when_display_message_is_null():
     import json as _json
-    import plaid as _plaid
+    import plaid.legacy as _plaid
     from app import plaid_client
     exc = _plaid.ApiException(status=400)
     exc.body = _json.dumps({"error_code": "INVALID_FIELD", "display_message": None,

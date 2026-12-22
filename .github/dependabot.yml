@@ -8,9 +8,8 @@ updates:
       minor-and-patch:
         update-types: [minor, patch]
     ignore:
-      # major upgrades that need a deliberate migration (see pyproject.toml)
-      - dependency-name: plaid-python
-        versions: [">=48"]
+      # major upgrades that need a deliberate migration (see pyproject.toml).
+      # plaid-python is not listed: its majors arrive as their own pull request, which never auto-merges.
       - dependency-name: mcp
         versions: [">=3"]
   - package-ecosystem: github-actions
