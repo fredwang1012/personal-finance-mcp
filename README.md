@@ -1,10 +1,17 @@
 # personal-finance-mcp
 
-A local, **read-only** MCP (Model Context Protocol) server that lets Claude answer questions about my own Wealthsimple
+A **read-only** MCP (Model Context Protocol) server that lets Claude answer questions about my own Wealthsimple
 accounts: balances, holdings, allocation across TFSA / RRSP / FHSA / non-registered / cash / crypto, investment
-activity and net worth. Data comes from Plaid, with Wealthsimple's own CSV exports as a fallback. The server runs on
-my machine over stdio for Claude Desktop and Claude Code. Plaid credentials and access tokens stay in the Windows
-Credential Manager; nothing that can move money is ever requested.
+activity and net worth. Data comes from Plaid, with Wealthsimple's own CSV exports as a fallback. Nothing that can move
+money is ever requested.
+
+It runs in two ways, with the same five tools:
+
+- **Remote, for claude.ai and the Claude apps.** A small Linux VM serves the tools over HTTPS behind an OAuth sign-in
+  that admits only my GitHub account. Secrets are encrypted systemd credentials. It has been live since November 2026;
+  see [docs/REMOTE.md](docs/REMOTE.md).
+- **Local, for Claude Desktop and Claude Code.** The server runs on my own machine over stdio and opens no port.
+  Secrets stay in the operating system's keychain (on Windows, the Credential Manager).
 
 ## What it does
 
@@ -17,7 +24,7 @@ context. `detail: "full"` adds the less common fields.
 | `accounts` | Each account: short id, name, `account_kind` with `kind_basis` and `tax`, last 4, currency, balance and `cash_estimate`. Empty accounts (zero balance, no holdings) are counted as `hidden_empty`. Full lists them and adds type, subtype, available, limit, basis, as_of, source |
 | `holdings` | Positions sorted by value: symbol, quantity, value, currency, account last 4, plus totals per currency. Filter by account id, last 4 or name; 50 rows by default (`limit`, max 500). Full adds name, price, cost basis, security type |
 | `transactions` | Investment activity from Plaid plus CSV imports for the last `days` (default 90, max 730), newest first, `limit` rows (default 25, max 200), with count, omitted count and money in/out per currency. Filters: `account`, `symbol`, `kind` (`buy`, `sell`, `dividend`, `distribution`, `interest`, `fee`, `tax`, `deposit`, `withdrawal`, `transfer`, ... or `investment`). Reinvested dividends and interest are `buy`; capital gain distributions and return of principal are `distribution`; withheld tax is `tax`. Concise rows carry the description only when there is no symbol |
-| `summary` | Net worth (from account balances, `basis: account_balances`) and allocation by account type and by security type, per currency, with the total in the requested currency (default CAD). Security-type allocation comes from holdings within each currency. For the requested currency it adds `by_kind`, `cash_total_estimate` and `invested_total` |
+| `summary` | Net worth (from account balances, `basis: account_balances`) and allocation by account type and by security type, per currency, with the total in the requested currency (default CAD; left out, with a note, when no balance in it could be read). Security-type allocation comes from holdings within each currency. For the requested currency it adds `by_kind`, `cash_total_estimate` and `invested_total` |
 | `health` | Per linked Plaid item: institution, products, `data_as_of` and `age_hours` (last successful update), `refresh` (`ok` or `failing`, with `last_failed_update` when it is newer), `plaid_status` (Plaid's view of the institution: logins and investments updates, `HEALTHY`, `DEGRADED`, `DOWN` or `unknown`, and `since`), error code |
 
 Conventions shared by every tool are stated once, in the server instructions: amounts are decimal strings rounded to
@@ -50,7 +57,8 @@ The server works out what Wealthsimple's raw Plaid data means, so Claude doesn't
   the kind is never guessed.
 - **Summary.** `by_kind` is from balances. `cash_total_estimate` is chequing and cash-account balances plus the
   investment accounts' cash estimates; `invested_total` is investment balances minus those estimates. CSV-only
-  balances are holdings values, so they count as invested.
+  balances are holdings values, so they count as invested. When Plaid returns an account's balance but not its
+  holdings, the balance still counts in net worth, and a note says its cash and invested split is unknown.
 
 **Outbound requests.** Besides Plaid, the server makes one request: a GET to
 `https://www.bankofcanada.ca/valet/observations/FXUSDCAD/json?recent=1` for the public USD/CAD rate (Bank of Canada
@@ -75,14 +83,16 @@ Questions it can answer, for example:
 
 ## Setup
 
-Prerequisites: Windows, Python 3.12 with [uv](https://docs.astral.sh/uv/) (`py -3.12 -m pip install uv`), and a
-free Plaid account.
+Prerequisites: Python 3.12, 3.13 or 3.14, [uv](https://docs.astral.sh/uv/) (on Windows,
+`py -3.12 -m pip install uv`), and a free Plaid account. I set it up on Windows; the tests also run on Linux in CI.
 
 ```bash
-py -3.12 -m uv sync
+py -3.12 -m uv sync     # Windows
+uv sync                 # macOS and Linux
 ```
 
-All commands below are run from the repo root. Settings live in an optional `.env`; see
+The commands below are written for Windows. On macOS and Linux, type `uv` where they say `py -3.12 -m uv`. All of them
+are run from the repo root. Settings live in an optional `.env`; see
 [.env.example](.env.example). The only one most people change is `PLAID_ENV` (`sandbox` or `production`).
 
 ### 1. Plaid account
@@ -99,7 +109,7 @@ py -3.12 -m uv run python -m app.cli set-plaid-keys
 ```
 
 This prompts for the client_id and the secret for the current `PLAID_ENV` without echoing them, and stores them in
-the Windows Credential Manager (service `personal-finance-mcp`). They never go in `.env`, argv or a file. Run it again
+the OS keychain (on Windows, the Credential Manager; service `personal-finance-mcp`). They never go in `.env`, argv or a file. Run it again
 with `PLAID_ENV=production` set to store the Production secret; the client_id is shared. `status` shows which keys
 exist and how many items are linked, never the values:
 
@@ -114,7 +124,7 @@ py -3.12 -m uv run python -m app.cli link
 ```
 
 This opens Plaid Link in your browser from a short-lived page on `127.0.0.1`. Pick any institution and sign in with
-`user_good` / `pass_good`; if asked for an MFA code, use `1234`. The access token goes into the Credential Manager and
+`user_good` / `pass_good`; if asked for an MFA code, use `1234`. The access token goes into the keychain and
 the command prints the item's short id. Then point Claude at the server (below) and ask it something.
 
 ### 4. Link in Production, once
@@ -198,6 +208,7 @@ Add the server under `mcpServers`, with your own repo path:
 }
 ```
 
+On macOS, use `"command": "uv"` and start `args` at `"run"`; if Claude Desktop can't find `uv`, give its full path.
 `uv run --directory` changes into the repo first, so `.env` and `data/` are found wherever Claude starts the process.
 Restart Claude Desktop; the tools appear under the tools menu in a new chat.
 
@@ -212,7 +223,9 @@ Git Bash, quote the path or use forward slashes. `claude mcp list` shows whether
 
 ## Use from claude.ai and the Claude apps
 
-To use the same tools in Claude on the web, iPhone and iPad, run them on a small server:
+The same tools work in Claude on the web, iPhone and iPad when they run on a small server. Mine is live on an Oracle
+Cloud Always Free VM:
+
 - `python -m app.cli serve-http` serves the tools over MCP Streamable HTTP on 127.0.0.1.
 - Tailscale Funnel makes it reachable at a public HTTPS URL.
 - OAuth sign-in admits only your GitHub account.
@@ -228,7 +241,7 @@ is in [docs/REMOTE.md](docs/REMOTE.md), from the Oracle VM to revoking everythin
   reads it and it would let a stolen token read cash and chequing activity. No transfer, payment, auth or other money-movement endpoint is called or wrapped, and tests
   check the product lists and the client interface.
 - **Secrets in the keychain.** The Plaid client_id, secrets and access tokens are stored only in the OS keychain via
-  `keyring`. They are never written to files, logs, error messages or tool output. Plaid errors are reduced to the
+  `keyring`, or on the server as systemd credentials encrypted with the host's key. They are never written to files, logs, error messages or tool output. Plaid errors are reduced to the
   error code and display message. `.env` holds only the settings above.
 - **No Wealthsimple credentials.** Linking happens in Plaid Link in your browser. The server only ever holds a
   revocable access token.
@@ -242,10 +255,10 @@ is in [docs/REMOTE.md](docs/REMOTE.md), from the Oracle VM to revoking everythin
 - **One public outbound request besides Plaid.** Cash estimates use the USD/CAD rate from the Bank of Canada Valet
   API: one GET to a fixed URL on an allow-listed host, with no parameters, cookies or credentials, so nothing about
   you is sent. `FX_ENABLED=false` turns it off.
-- **Local only by default.** The stdio server speaks to the Claude app on this machine and opens no port. The optional
+- **No open port in either mode.** The stdio server speaks to the Claude app on the same machine and opens no port. The
   remote connector (`serve-http`) listens on 127.0.0.1 behind Tailscale Funnel. Every request needs an OAuth token
   that is bound to its URL and issued only after your GitHub login and your approval on the server. See
-  [docs/REMOTE.md](docs/REMOTE.md).
+  see [docs/REMOTE.md](docs/REMOTE.md).
 - **Field minimisation.** Whatever a tool returns becomes model context, so tools return only what a question needs:
   accounts are referred to by an 8-character hash, never a Plaid id; masks are the last 4 characters; free text
   (account names, descriptions, institution names) has control characters stripped, long digit runs masked, links and e-mail
@@ -263,7 +276,7 @@ is in [docs/REMOTE.md](docs/REMOTE.md), from the Oracle VM to revoking everythin
   negative is cash out of the account, positive is cash in. Plaid reports investment transactions the other way round,
   so its sign is flipped to match the Wealthsimple exports.
 
-Claude Desktop and Claude Code still send tool results to Anthropic as part of the conversation. Run it only if you
+Every Claude app, local or remote, sends tool results to Anthropic as part of the conversation. Run it only if you
 are comfortable with that for the fields above.
 
 ## Revoking access
@@ -283,8 +296,9 @@ are comfortable with that for the fields above.
    revoke anything, so use it only when Plaid cannot be reached and you have removed the item in step 2.
 2. Remove the connection on Plaid's side too: in the Plaid dashboard, and as the account owner at
    [my.plaid.com](https://my.plaid.com), where you can see and disconnect apps linked to your Wealthsimple login.
-3. Delete `data/` to remove the local store, and remove the `personal-finance-mcp` entries from the Windows Credential
-   Manager if you also want the Plaid keys gone.
+3. Delete `data/` to remove the local store, and remove the `personal-finance-mcp` entries from the OS
+   keychain if you also want the Plaid keys gone.
+4. If the remote connector is set up, revoke it on the server as well: [docs/REMOTE.md](docs/REMOTE.md) has the steps.
 
 ## Limitations
 
@@ -310,7 +324,6 @@ are comfortable with that for the fields above.
 
 ## Roadmap
 
-- **Remote connector:** built, see [docs/REMOTE.md](docs/REMOTE.md). Not yet deployed.
 - Savings rate and budgeting, once bank transactions are in.
 
 ## Tests

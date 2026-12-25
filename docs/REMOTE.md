@@ -118,10 +118,11 @@ The server asks GitHub for no scopes, and it revokes the GitHub token straight a
 
 ## 5. Install the code
 
-The repository is not pushed anywhere, so copy a snapshot over SSH from the laptop (Git Bash, in the repo):
+The server has no git checkout and no GitHub credentials. Copy a snapshot of `main` over SSH from the laptop (Git Bash,
+in an up-to-date clone):
 
 ```bash
-git archive --format=tar remote | ssh ubuntu@<public-ip> \
+git archive --format=tar main | ssh ubuntu@<public-ip> \
   "sudo mkdir -p /opt/personal-finance-mcp && sudo tar -x -C /opt/personal-finance-mcp"
 ssh ubuntu@<public-ip>
 sudo bash /opt/personal-finance-mcp/deploy/setup.sh

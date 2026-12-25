@@ -1,7 +1,7 @@
 [project]
 name = "personal-finance-mcp"
 version = "0.1.0"
-description = "Local read-only MCP server for Wealthsimple data via Plaid, with a CSV fallback"
+description = "Read-only MCP server that lets Claude answer questions about my Wealthsimple accounts via Plaid, usable from claude.ai and the Claude apps through a GitHub-gated remote connector."
 requires-python = ">=3.12,<3.15"
 dependencies = [
     "mcp>=2.3,<3",  # the code uses SDK internals (middleware, metadata handler, routes): upgrade deliberately
