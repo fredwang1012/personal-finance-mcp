@@ -5,7 +5,8 @@ from decimal import Decimal
 import pytest
 
 from app import fx, store, tools
-from tests.test_tools import ITEM_OK, TOKEN_OK, TODAY, FakePlaid, _account, _csv_account
+from app.plaid_client import PlaidError
+from tests.test_tools import ITEM_BAD, ITEM_OK, TOKEN_BAD, TOKEN_OK, TODAY, FakePlaid, _account, _csv_account
 
 RATE = fx.Rate(Decimal("1.25"), "2024-01-02")
 FX_BLOCK = {"pair": "USDCAD", "rate": "1.25", "date": "2024-01-02", "source": "Bank of Canada"}
@@ -332,6 +333,34 @@ def test_summary_totals_leave_out_accounts_without_an_estimate(make):
     assert out["cash_total_estimate"] == "1500.00" and out["invested_total"] == "500.00"
     assert any("leave out 1 investment account" in n for n in out["notes"]) and tools.FX_FAILED_NOTE in out["notes"]
     assert "fx" not in out
+
+
+def test_summary_keeps_balances_when_only_the_holdings_fail(make):
+    b = make([acct("p-tfsa", "TFSA", "tfsa", 1000), acct("p-chq", "Chequing", "checking", 100, type_="depository")],
+             holdings_error=PlaidError("INTERNAL_SERVER_ERROR", "try later"))
+    out = tools.summary(b)
+    assert out["net_worth"] == "1100.00" and out["by_kind"]["tfsa"]["value"] == "1000.00"
+    # without holdings the TFSA's split is unknown: it is in neither total, and the note says so
+    assert out["cash_total_estimate"] == "100.00" and out["invested_total"] == "0.00"
+    assert any("leave out 1 investment account" in n for n in out["notes"])
+    assert any("INTERNAL_SERVER_ERROR" in n for n in out["notes"])
+
+
+def test_summary_leaves_net_worth_out_when_no_balance_loaded(tmp_path):
+    conn = store.connect(tmp_path / "e.db")
+    out = tools.summary(tools.Backend(conn, FakePlaid(), {ITEM_BAD: TOKEN_BAD}, today=lambda: TODAY))
+    assert "net_worth" not in out  # unknown, which is not the same as 0.00
+    assert any("no account balance in CAD" in n for n in out["notes"])
+    conn.close()
+
+
+def test_summary_of_empty_accounts_is_zero(make):
+    assert tools.summary(make([acct("p-nr", "Non-registered", "brokerage", 0)]))["net_worth"] == "0.00"
+
+
+def test_transactions_say_when_no_account_matches(portfolio):
+    out = tools.transactions(portfolio, account="nope")
+    assert any("No transactions match that account" in n for n in out["notes"])
 
 
 def test_summary_totals_are_for_the_requested_currency(portfolio):
