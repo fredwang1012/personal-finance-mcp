@@ -241,8 +241,8 @@ is in [docs/REMOTE.md](docs/REMOTE.md), from the Oracle VM to revoking everythin
   reads it and it would let a stolen token read cash and chequing activity. No transfer, payment, auth or other money-movement endpoint is called or wrapped, and tests
   check the product lists and the client interface.
 - **Secrets in the keychain.** The Plaid client_id, secrets and access tokens are stored only in the OS keychain via
-  `keyring`, or on the server as systemd credentials encrypted with the host's key. They are never written to files, logs, error messages or tool output. Plaid errors are reduced to the
-  error code and display message. `.env` holds only the settings above.
+  `keyring`, or on the server as systemd credentials encrypted with the host's key. They are never
+  written to plaintext files, logs, error messages or tool output. Plaid errors are reduced to the error code and display message. `.env` holds only the settings above.
 - **No Wealthsimple credentials.** Linking happens in Plaid Link in your browser. The server only ever holds a
   revocable access token.
 - **Localhost Link helper.** `link` binds `127.0.0.1` on an ephemeral port (or `--port`), serves everything under a
@@ -258,7 +258,7 @@ is in [docs/REMOTE.md](docs/REMOTE.md), from the Oracle VM to revoking everythin
 - **No open port in either mode.** The stdio server speaks to the Claude app on the same machine and opens no port. The
   remote connector (`serve-http`) listens on 127.0.0.1 behind Tailscale Funnel. Every request needs an OAuth token
   that is bound to its URL and issued only after your GitHub login and your approval on the server. See
-  see [docs/REMOTE.md](docs/REMOTE.md).
+  [docs/REMOTE.md](docs/REMOTE.md).
 - **Field minimisation.** Whatever a tool returns becomes model context, so tools return only what a question needs:
   accounts are referred to by an 8-character hash, never a Plaid id; masks are the last 4 characters; free text
   (account names, descriptions, institution names) has control characters stripped, long digit runs masked, links and e-mail
