@@ -7,7 +7,8 @@ the tools, reads `tools.health`, and decides per item whether something is wrong
 - any other error (a Plaid outage, a timeout): email only if it is still there on the next run, so one blip is quiet;
 - data older than STALE_HOURS with no error code: email at once (Plaid refreshes have quietly failed for days before).
 
-An unchanged problem is emailed again every REMIND_DAYS, and one "working again" email follows a recovery. State is a
+An unchanged problem is emailed again every REMIND_DAYS, and one "working again" email follows a recovery, which only a
+run that checked the item can see. One blip on top of a reported problem changes neither. State is a
 small JSON file in DATA_DIR holding short item ids, problem codes and dates only.
 
 Email goes from the owner's Gmail to itself over SMTPS (smtp.gmail.com:465) with a Google app password. Both values are
@@ -100,17 +101,22 @@ def _save_state(path: Path, state: dict) -> None:
     tmp.replace(path)
 
 
-def plan(found: dict[str, dict], state: dict, now: datetime) -> tuple[list[dict], dict]:
-    """(messages to send, new state). Each message has subject and body."""
+def plan(found: dict[str, dict], checked: set[str], state: dict, now: datetime) -> tuple[list[dict], dict]:
+    """(messages to send, new state). found is problems(); checked holds the id of every item in the report, healthy
+    or not. Each message has subject and body."""
     messages, new_state = [], {}
     for short, prob in found.items():
         prev = state.get(short) or {}
         same = prev.get("code") == prob["code"]
+        repeated = same or prev.get("blip") == prob["code"]
+        if not prob["urgent"] and not repeated:
+            # first sighting of a problem that may clear on its own: wait one run. A problem that was already
+            # reported stays on record, so its return is not news and its recovery still is.
+            new_state[short] = ({**prev, "blip": prob["code"]} if prev.get("sent")
+                                else {"code": prob["code"], "first_seen": now.isoformat(), "sent": None})
+            continue
         entry = {"code": prob["code"], "first_seen": prev.get("first_seen") if same else now.isoformat(),
                  "sent": prev.get("sent") if same else None}
-        if not prob["urgent"] and not same:
-            new_state[short] = entry  # first sighting of a problem that may clear on its own: wait one run
-            continue
         last = _parse(entry["sent"])
         if last is None or now - last >= timedelta(days=REMIND_DAYS):
             what = "needs a re-login" if prob["code"] == "ITEM_LOGIN_REQUIRED" else "needs attention"
@@ -119,10 +125,15 @@ def plan(found: dict[str, dict], state: dict, now: datetime) -> tuple[list[dict]
             entry["sent"] = now.isoformat()
         new_state[short] = entry
     for short, prev in state.items():
-        if short not in found and prev.get("sent"):  # it was reported, and it is fine now
+        if short in found:
+            continue
+        if not checked and short != SETUP_ID:  # nothing could be checked: this says nothing about the item
+            new_state[short] = prev
+        elif prev.get("sent") and (short == SETUP_ID or short in checked):  # it was reported, and it is fine now
             label = "Plaid check" if short == SETUP_ID else f"Plaid item {short}"
             messages.append({"subject": "Finance link working again",
                              "body": f"{label} is healthy again (was {prev.get('code')}). Nothing to do."})
+        # any other item is no longer linked: forget it
     return messages, new_state
 
 
@@ -185,7 +196,8 @@ def check_links(dry_run: bool = False, test: bool = False, now: Callable[[], dat
         health = {"items": [], "notes": [f"The check could not start ({type(exc).__name__})."]}
     path = settings.data_dir / STATE_FILE
     state = _load_state(path)
-    messages, new_state = plan(problems(health), state, clock)
+    checked = {str(i.get("id") or "?") for i in health.get("items") or []}
+    messages, new_state = plan(problems(health), checked, state, clock)
     if dry_run:
         for m in messages:
             print(f"Would send: {m['subject']}\n{m['body']}\n")

@@ -889,7 +889,8 @@ def _derive(rows: list[dict], held: list[dict], fx_source: Callable[[], Any] | N
     estimated = False
     for r in rows:
         mine = positions.get(r["id"], []) if r["source"] == "plaid" else []
-        known = r["source"] == "plaid" and r["type"] in INVESTMENT_ACCOUNT_TYPES and r.get("_held", False)
+        investment = r["source"] == "plaid" and r["type"] in INVESTMENT_ACCOUNT_TYPES
+        known = investment and r.get("_held", False)
         # a CSV row keeps its registration type in "type" (its subtype is None)
         reported = r["subtype"] if r["source"] == "plaid" else r["type"]
         kind, basis, note = account_kind(reported, r["name"], no_holdings=known and not mine)
@@ -901,7 +902,7 @@ def _derive(rows: list[dict], held: list[dict], fx_source: Callable[[], Any] | N
         if known and balance is not None and r["currency"] and (mine or kind != "other"):
             estimate = _cash_estimate(balance, r["currency"], mine, fx, notes)
             estimated = estimated or estimate is not None
-        r.update(kind=kind, kind_basis=basis, tax=TAX.get(kind, "n/a"), cash_estimate=estimate, _investment=known,
+        r.update(kind=kind, kind_basis=basis, tax=TAX.get(kind, "n/a"), cash_estimate=estimate, _investment=investment,
                  _empty=balance is not None and balance == 0 and not mine)
     if estimated:
         notes.append(CASH_NOTE)
@@ -1071,6 +1072,9 @@ def transactions(backend: Backend, days: int = 90, account: str | None = None, s
     keep = _account_filter(account)
     if keep:
         rows = [r for r in rows if keep(r["account_id"], r["account_mask"], r["account"])]
+        if not rows:
+            notes.append("No transactions match that account in this window. Use an id, last4 or name from the "
+                         "accounts tool.")
     if symbol and symbol.strip():
         rows = [r for r in rows if (r["symbol"] or "").casefold() == symbol.strip().casefold()]
     if kind and kind != "investment":
@@ -1108,9 +1112,11 @@ def summary(backend: Backend, currency: str = "CAD") -> dict:
     comes from holdings, grouped by each holding's currency (US-listed holdings in USD, see holding_currency). A
     currency that only holdings use, such as USD inside a CAD account, therefore has an allocation but no net worth.
     by_kind, cash_total_estimate and invested_total are for the requested currency only; see _kind_totals.
+    An item whose holdings fail still counts by its balances. With no balance in the requested currency, net_worth is
+    left out rather than 0.00.
     """
     notes = _start(backend)
-    rows, _, csv_accts, match, plaid_held = backend._merged_accounts(notes, holdings=True)
+    rows, _, csv_accts, match, plaid_held = backend._merged_accounts(notes, holdings="optional")
     held = backend._holdings_from(csv_accts, match, plaid_held, notes)
     fx = _derive(rows, plaid_held, backend.fx, notes)
     net: dict[str, dict[str, Decimal]] = defaultdict(lambda: defaultdict(Decimal))
@@ -1145,9 +1151,11 @@ def summary(backend: Backend, currency: str = "CAD") -> dict:
     if len(by_currency) > 1:
         notes.append("Several currencies: each is totalled separately, percentages are within each currency, "
                      "nothing is converted.")
+    if primary not in net:
+        notes.append(f"net_worth is left out: no account balance in {primary} was found.")
     derived = _kind_totals(rows, primary, notes)
     as_of = _data_as_of(backend, notes)
-    return _result(notes, currency=primary, net_worth=by_currency.get(primary, {}).get("net_worth") or "0.00",
+    return _result(notes, currency=primary, net_worth=by_currency.get(primary, {}).get("net_worth"),
                    basis="account_balances", **derived, fx=fx, by_currency=by_currency, data_as_of=as_of)
 
 

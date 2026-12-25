@@ -100,6 +100,51 @@ def test_recovery_sends_one_working_again_email(creds):
     assert state() == {}
 
 
+def test_a_run_that_checks_nothing_does_not_claim_a_recovery(creds):
+    bad = report(item(error_code="ITEM_LOGIN_REQUIRED"))
+    run(bad)
+    run(report(notes=["No Plaid keys stored; showing CSV data only."]), at=NOW + timedelta(days=1))
+    run(bad, at=NOW + timedelta(days=2))  # still broken, and already reported
+    assert [m["Subject"] for m in sent()] == ["Wealthsimple link needs a re-login"]
+    run(report(item()), at=NOW + timedelta(days=3))
+    assert [m["Subject"] for m in sent()][1:] == ["Finance link working again"]
+
+
+def test_an_unlinked_item_is_forgotten_without_a_recovery_email(creds):
+    run(report(item(error_code="ITEM_LOGIN_REQUIRED"), item(id="0319d160")))
+    run(report(item(id="0319d160")), at=NOW + timedelta(days=1))
+    assert [m["Subject"] for m in sent()] == ["Wealthsimple link needs a re-login"]
+    assert state() == {}
+
+
+def test_a_blip_does_not_restart_a_reported_problem(creds):
+    bad = report(item(error_code="ITEM_LOGIN_REQUIRED"))
+    run(bad)
+    run(report(item(error_code="ConnectionError")), at=NOW + timedelta(days=1))
+    run(bad, at=NOW + timedelta(days=2))
+    assert len(sent()) == 1
+    run(bad, at=NOW + timedelta(days=alert.REMIND_DAYS))
+    assert [m["Subject"] for m in sent()][1:] == ["Reminder: Wealthsimple link needs a re-login"]
+
+
+def test_recovery_after_a_blip_is_still_announced(creds):
+    run(report(item(error_code="ITEM_LOGIN_REQUIRED")))
+    run(report(item(error_code="ConnectionError")), at=NOW + timedelta(days=1))
+    run(report(item()), at=NOW + timedelta(days=2))
+    assert [m["Subject"] for m in sent()][1:] == ["Finance link working again"]
+    assert "was ITEM_LOGIN_REQUIRED" in sent()[-1].get_content()
+
+
+def test_a_second_problem_that_lasts_is_reported_too(creds):
+    run(report(item(error_code="ITEM_LOGIN_REQUIRED")))
+    down = report(item(error_code="INSTITUTION_DOWN"))
+    run(down, at=NOW + timedelta(days=1))
+    run(down, at=NOW + timedelta(days=2))
+    assert len(sent()) == 2 and "INSTITUTION_DOWN" in sent()[-1].get_content()
+    run(down, at=NOW + timedelta(days=3))
+    assert len(sent()) == 2
+
+
 def test_transient_errors_wait_for_a_second_run(creds):
     rep = report(item(error_code="INSTITUTION_DOWN"))
     run(rep)
