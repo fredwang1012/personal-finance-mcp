@@ -4,7 +4,7 @@ version = "0.1.0"
 description = "Read-only MCP server that lets Claude answer questions about my Wealthsimple accounts via Plaid, usable from claude.ai and the Claude apps through a GitHub-gated remote connector."
 requires-python = ">=3.12,<3.15"
 dependencies = [
-    "mcp>=2.3,<3",  # the code uses SDK internals (middleware, metadata handler, routes): upgrade deliberately
+    "mcp>=2.4.1,<3",  # the code uses SDK internals (middleware, metadata handler, routes): upgrade deliberately
     "plaid-python>=49.0.0,<50",  # the code uses the previous SDK, shipped as plaid.legacy since 48: check a new major still has it
     "keyring>=25.7",
     "pydantic-settings>=2.16.4",
